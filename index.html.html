@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Medal Tally Board</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center justify-center p-4 sm:p-6">
+    <div id="loading" class="text-center text-gray-500 font-bold text-2xl" style="display:none;">Loading...</div>
+    <div id="main-content" class="w-full max-w-4xl bg-white shadow-xl rounded-2xl p-6 sm:p-8 space-y-8">
+        <header class="text-center space-y-2">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-gray-800">Collaborative Medal Tally</h1>
+            <p class="text-gray-500 font-medium">Track medals for the Red, Green, Blue, and Yellow teams in real-time.</p>
+            <div id="user-info" class="text-xs text-gray-400 font-mono break-all mt-2"></div>
+        </header>
+
+        <div id="tally-board" class="grid gap-6 sm:gap-8">
+            <!-- Team divs will be dynamically generated here -->
+        </div>
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithCustomToken, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, onSnapshot, setDoc, getDoc, updateDoc, collection, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables for Firebase services
+        let app;
+        let db;
+        let auth;
+        let userId = 'anonymous';
+
+        // Get app and user IDs from the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // Logging for debugging Firestore
+        setLogLevel('debug');
+
+        // UI Elements
+        const loadingScreen = document.getElementById('loading');
+        const mainContent = document.getElementById('main-content');
+        const userInfoDisplay = document.getElementById('user-info');
+        const tallyBoardContainer = document.getElementById('tally-board');
+
+        // Function to show/hide loading state
+        const toggleLoading = (isLoading) => {
+            loadingScreen.style.display = isLoading ? 'block' : 'none';
+            mainContent.style.display = isLoading ? 'none' : 'block';
+        };
+
+        toggleLoading(true);
+
+        // --- Firebase Initialization and Authentication ---
+        const initFirebase = async () => {
+            try {
+                // Initialize Firebase App and services
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Authenticate the user
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                
+                userId = auth.currentUser?.uid || 'anonymous';
+                userInfoDisplay.textContent = 'User ID: ' + userId;
+
+                // Set up the real-time listener for the database
+                setupRealtimeListener();
+
+            } catch (error) {
+                console.error("Error initializing Firebase:", error);
+                userInfoDisplay.textContent = 'Error initializing Firebase.';
+                toggleLoading(false);
+            }
+        };
+
+        // --- Firestore Data Operations ---
+        const docPath = `/artifacts/${appId}/public/data/medalTally`;
+        const docRef = () => doc(db, docPath, 'teams');
+
+        const updateMedalCount = async (team, medalType) => {
+            try {
+                const docSnap = await getDoc(docRef());
+                let data = docSnap.exists() ? docSnap.data() : { red: { gold: 0, silver: 0, bronze: 0 }, green: { gold: 0, silver: 0, bronze: 0 }, blue: { gold: 0, silver: 0, bronze: 0 }, yellow: { gold: 0, silver: 0, bronze: 0 } };
+                
+                // Ensure the team and medal type exist in the data structure
+                if (!data[team]) {
+                    data[team] = { gold: 0, silver: 0, bronze: 0 };
+                }
+                
+                if (typeof data[team][medalType] !== 'number') {
+                    data[team][medalType] = 0;
+                }
+
+                // Safely increment the medal count
+                data[team][medalType]++;
+
+                await setDoc(docRef(), data);
+
+            } catch (e) {
+                console.error("Error updating document: ", e);
+            }
+        };
+
+        // --- Real-time Data Listener ---
+        const setupRealtimeListener = () => {
+            onSnapshot(docRef(), (docSnapshot) => {
+                if (docSnapshot.exists()) {
+                    const data = docSnapshot.data();
+                    if (data) {
+                        updateUI(data);
+                    }
+                } else {
+                    // Create the initial document if it doesn't exist
+                    console.log("No such document! Creating a new one.");
+                    setDoc(docRef(), {
+                        red: { gold: 0, silver: 0, bronze: 0 },
+                        green: { gold: 0, silver: 0, bronze: 0 },
+                        blue: { gold: 0, silver: 0, bronze: 0 },
+                        yellow: { gold: 0, silver: 0, bronze: 0 }
+                    });
+                }
+                toggleLoading(false);
+            }, (error) => {
+                console.error("Error listening to document: ", error);
+                toggleLoading(false);
+            });
+        };
+
+        // --- UI Update Function ---
+        const updateUI = (data) => {
+            // Convert data object to an array of objects for easier sorting
+            const teams = Object.entries(data).map(([name, medals]) => ({ name, ...medals }));
+            
+            // Sort teams by gold medals in descending order
+            teams.sort((a, b) => b.gold - a.gold);
+
+            // Render the sorted teams
+            renderTeams(teams);
+        };
+
+        const renderTeams = (teams) => {
+            // Clear existing content
+            tallyBoardContainer.innerHTML = '';
+            
+            const teamColors = {
+                red: { from: 'from-red-500', to: 'to-red-600' },
+                green: { from: 'from-green-500', to: 'to-green-600' },
+                blue: { from: 'from-blue-500', to: 'to-blue-600' },
+                yellow: { from: 'from-yellow-500', to: 'to-yellow-600' },
+            };
+
+            teams.forEach(team => {
+                const color = teamColors[team.name];
+                const teamHtml = `
+                    <div class="bg-gradient-to-r ${color.from} ${color.to} rounded-xl p-4 sm:p-6 shadow-md flex flex-col sm:flex-row items-center justify-between">
+                        <div class="flex-grow text-white font-bold text-2xl sm:text-3xl text-center sm:text-left mb-4 sm:mb-0 capitalize">
+                            ${team.name} Team
+                        </div>
+                        <div class="flex items-center space-x-3">
+                            <button class="medal-btn bg-yellow-400 hover:bg-yellow-500 text-white font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-110 shadow-md flex items-center" data-team="${team.name}" data-medal="gold">
+                                <span id="gold-${team.name}" class="mr-1">${team.gold}</span> <span class="hidden sm:inline">🥇</span>
+                            </button>
+                            <button class="medal-btn bg-gray-400 hover:bg-gray-500 text-white font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-110 shadow-md flex items-center" data-team="${team.name}" data-medal="silver">
+                                <span id="silver-${team.name}" class="mr-1">${team.silver}</span> <span class="hidden sm:inline">🥈</span>
+                            </button>
+                            <button class="medal-btn bg-amber-700 hover:bg-amber-800 text-white font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-110 shadow-md flex items-center" data-team="${team.name}" data-medal="bronze">
+                                <span id="bronze-${team.name}" class="mr-1">${team.bronze}</span> <span class="hidden sm:inline">🥉</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+                tallyBoardContainer.insertAdjacentHTML('beforeend', teamHtml);
+            });
+
+            // Re-attach event listeners to the newly created buttons
+            const medalButtons = document.querySelectorAll('.medal-btn');
+            medalButtons.forEach(button => {
+                button.addEventListener('click', (e) => {
+                    const team = e.currentTarget.dataset.team;
+                    const medal = e.currentTarget.dataset.medal;
+                    updateMedalCount(team, medal);
+                });
+            });
+        };
+
+        // --- Event Listeners ---
+        document.addEventListener('DOMContentLoaded', () => {
+            initFirebase();
+        });
+
+    </script>
+</body>
+</html>
